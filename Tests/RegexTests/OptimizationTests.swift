@@ -227,13 +227,104 @@ import Testing
     let cases = [
       #"a*"#,          // can match empty
       #".foo"#,        // `.` is unconstrained
-      #"\wfoo"#,       // builtin character classes are skipped
+      #"\Dfoo"#,       // inverted class: 118 of 128 ASCII bytes
       #"(?:a|.)x"#,    // one branch is unconstrained
       #"\u{e9}abc"#,   // non-ASCII first character
       #"(?=abc)"#,     // zero-width overall
     ]
     for pattern in cases {
       #expect(try set(pattern) == nil, "unexpected set for '\(pattern)'")
+    }
+  }
+
+  /// Builtin character classes contribute the ASCII bytes they can start
+  /// with, which is what gives patterns like /\d{3}/ a prefilter.
+  ///
+  /// The set covers only the ASCII members even for a non-strict class that
+  /// also matches non-ASCII scalars; the scan stops at the first non-ASCII
+  /// byte and offers it as a candidate, so such a start is never skipped.
+  /// `builtinClassPrefilterNeverSkipsAMatch` is the check that matters.
+  @available(SwiftStdlib 5.7, *)
+  @Test func builtinCharacterClassSets() throws {
+    let cases: [(String, String)] = [
+      (#"\d{3}"#, "0123456789"),
+      (#"\dx"#, "0123456789"),
+      (#"(?D)\d{3}"#, "0123456789"),  // strictness changes nothing here
+      (#"\h+x"#, "\t "),
+      // `\R` includes CR, since a CR-LF grapheme matches it.
+      (#"\Rx"#, "\n\u{b}\u{c}\r"),
+      (#"\vx"#, "\n\u{b}\u{c}\r"),
+      (#"\s+x"#, "\t\n\u{b}\u{c}\r "),
+      // A leading nullable class still unions with what follows.
+      (#"\d*x"#, "0123456789x"),
+      // `\w` is 63 of 128 ASCII bytes, just inside the selectivity threshold.
+      (#"\wfoo"#, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"),
+    ]
+    for (pattern, expected) in cases {
+      let s = try #require(try set(pattern), "no set for '\(pattern)'")
+      #expect(members(s) == String(expected.sorted()),
+              "wrong set for '\(pattern)'")
+    }
+  }
+
+  /// The prefilter is only sound if it never skips a position where a match
+  /// could start. Compare against an unoptimized reference over subjects
+  /// chosen to stress every way an ASCII start byte can be reached.
+  @available(SwiftStdlib 5.7, *)
+  @Test func builtinClassPrefilterNeverSkipsAMatch() throws {
+    let patterns = [
+      #"\d{3}"#, #"\d+"#, #"\dx"#, #"\w+;"#, #"\s+\d"#, #"\h+x"#,
+      #"\R"#, #"\v+"#, #"(?D)\d{2}"#, #"(?S)\s\d"#, #"\d*;"#,
+      #"(?:\d|x)y"#, #"\b\d{2}\b"#,
+    ]
+    let subjects = [
+      "", "5", "55", "555", "abc 123 def", "no digits here at all",
+      // Non-ASCII numerics and letters: matched by a non-strict class, so the
+      // scan must stop at them rather than striding past.
+      "aaaa\u{0663}\u{0664}\u{0665}bbbb",
+      "aaaa\u{FF11}\u{FF12}\u{FF13}bbbb",
+      "\u{4E00}\u{4E8C}\u{4E09}",
+      // Decomposed text, CR-LF, and a long ASCII run before the hit, which is
+      // what a bulk/SIMD scan would stride over.
+      "cafe\u{301} 123",
+      "a\r\nb", "\r\n\r\n", "x\r\n5",
+      String(repeating: "x", count: 200) + "123",
+      String(repeating: " ", count: 200) + "\u{0663}",
+      String(repeating: "x", count: 100) + "\u{a0}" + String(repeating: "y", count: 10),
+      "\u{1F600}5", "5\u{301}",
+    ]
+    for pattern in patterns {
+      for level in [RegexSemanticLevel.graphemeCluster, .unicodeScalar] {
+        // FIXME: `\w`'s thorough matcher under scalar semantics tests only
+        // `isAlphabetic`, so it rejects ASCII digits and `_` that its quick
+        // matcher accepts. Any subject here containing an ASCII digit trips
+        // the resulting quick-vs-thorough assertion in `matchBuiltinCC`. That
+        // is a pre-existing bug unrelated to the prefilter (it reproduces with
+        // optimizations disabled), already fixed on
+        // fix/word-builtin-unicode-scalar-semantics; skip until that lands.
+        if level == .unicodeScalar, pattern.contains(#"\w"#) { continue }
+
+        let optimized = try Regex(pattern).matchingSemantics(level)
+        var reference = try Regex(pattern).matchingSemantics(level)
+        // Hoisted: `#expect` cannot call a mutating member on its operand.
+        let disabled = reference._forceAction(.addOptions(.disableOptimizations))
+        #expect(disabled)
+        for subject in subjects {
+          let got = subject.firstMatch(of: optimized)?.range
+          let want = subject.firstMatch(of: reference)?.range
+          #expect(
+            got == want,
+            """
+            /\(pattern)/ at \(level == .unicodeScalar ? "scalar" : "grapheme")             semantics on \(subject.debugDescription): prefilter found             \(String(describing: got)), reference found \(String(describing: want))
+            """)
+          // Also check every match, not just the first, since the prefilter
+          // runs again after each one.
+          #expect(
+            subject.matches(of: optimized).map(\.range)
+              == subject.matches(of: reference).map(\.range),
+            "/\(pattern)/ all-matches mismatch on \(subject.debugDescription)")
+        }
+      }
     }
   }
 

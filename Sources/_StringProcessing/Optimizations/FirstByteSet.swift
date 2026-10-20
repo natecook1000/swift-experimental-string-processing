@@ -366,7 +366,16 @@ extension DSLList {
       guard s.isASCII else { return nil }
       return .byte(UInt8(s.value), caseInsensitive: options.isCaseInsensitive)
 
-    case .any, .anyNonNewline, .dot, .characterClass, .backreference,
+    case .characterClass(let cc):
+      // A builtin class contributes the ASCII bytes it can start with. This
+      // is what gives patterns like /\d{3}/ a prefilter; before this they
+      // fell through to `nil` and scanned by running the whole engine at
+      // every position.
+      guard let set = cc.asRuntimeModel(options).asciiStartByteSet
+      else { return nil }
+      return .init(set: set, isNullable: false)
+
+    case .any, .anyNonNewline, .dot, .backreference,
         .symbolicReference, .unconverted:
       return nil
     }
