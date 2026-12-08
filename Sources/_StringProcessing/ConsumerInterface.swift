@@ -16,6 +16,15 @@ extension Character {
     guard self != "\r\n" else { return nil }
     return asciiValue
   }
+
+  /// The character's only scalar, or `nil` if it has more than one.
+  var _singleScalar: Unicode.Scalar? {
+    var scalars = unicodeScalars.makeIterator()
+    guard let scalar = scalars.next(), scalars.next() == nil else {
+      return nil
+    }
+    return scalar
+  }
 }
 
 extension DSLTree._AST.Atom {
@@ -160,18 +169,31 @@ extension DSLTree.CustomCharacterClass.Member {
     case let .atom(a):
       if let val = a.singleScalarASCIIValue {
         return Bitset(val, isInverted, opts.isCaseInsensitive)
+          .addingNonASCIIAliases(
+            forMemberWritten: val...val, isRange: false,
+            canonicalEquivalence: opts.usesCanonicalEquivalence,
+            isCaseInsensitive: opts.isCaseInsensitive)
       }
     case let .range(low, high):
       if let lowVal = low.singleScalarASCIIValue,
          let highVal = high.singleScalarASCIIValue {
         return Bitset(low: lowVal, high: highVal, isInverted: isInverted,
                       isCaseInsensitive: opts.isCaseInsensitive)
+          .addingNonASCIIAliases(
+            forMemberWritten: lowVal...highVal, isRange: true,
+            canonicalEquivalence: opts.usesCanonicalEquivalence,
+            isCaseInsensitive: opts.isCaseInsensitive)
       }
     case .quotedLiteral(let str):
       var bitset = Bitset(isInverted: isInverted)
       for c in str {
         guard let ascii = c._singleScalarAsciiValue else { return nil }
-        bitset = bitset.union(Bitset(ascii, isInverted, opts.isCaseInsensitive))
+        bitset = bitset.union(
+          Bitset(ascii, isInverted, opts.isCaseInsensitive)
+            .addingNonASCIIAliases(
+              forMemberWritten: ascii...ascii, isRange: false,
+              canonicalEquivalence: opts.usesCanonicalEquivalence,
+              isCaseInsensitive: opts.isCaseInsensitive))
       }
       return bitset
     default:

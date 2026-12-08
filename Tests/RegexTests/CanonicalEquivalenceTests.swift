@@ -166,4 +166,56 @@ import Testing
       }
     }
   }
+
+  /// Classes that compile to ASCII bitsets, in matches and quantifications,
+  /// must match the same non-ASCII equivalents as the general path does.
+  @available(SwiftStdlib 5.7, *)
+  @Test func bitsetsAgreeWithUnoptimized() throws {
+    let patterns = [
+      "[K]", "[;]", "[`]", "[A-Z]", "[^K]", "[^;]", "[^`]", "[a-z]", "[kK]",
+      "[K]+", "[;]+", "[`]+", "[A-Z]+", "[^K]+", "[kK]*", "[K]{2}", "[K]{1,3}",
+      "[K]+y", "[A-Z]*y", "[^K]{2}", "x[K]y", "x[;]+y", "[K;`]+",
+      "[K]+?y", "[K]*?y", "[J-L]+", "[:-<]+", "[_-a]+", "[[K]]+", "[K[;]]+",
+      "[K\\u{e9}]", "[K\\u{e9}]+", "(?:[K]|a)+", "([K])+y", "([K]+)y",
+      "(?:[K]+|;)+", "[K]+$", "^[K]+",
+      "(?i)k", "(?i)K", "(?i)[k]", "(?i)[K]+", "(?i)k+", "(?i)k*y", "(?i)k{2}",
+      "(?i)[a-z]+", "(?i)[^k]+", "(?i)[k;]+", "(?i);+", "(?i)[J-L]+",
+      "(?i)[^K]{2}", "(?i:[k])+y", "(?-i)[K]+", "(?i)[a-z]{2,3}",
+      // Not equivalent to anything ASCII, though they fold to ASCII letters
+      "(?i)[s]+", "(?i)s+", "(?i)[i]+", "(?i)i+", "[sS]+",
+    ]
+    let subjects = [
+      "xx;yy", "xx\u{37E}yy", "xxKyy", "xx\u{212A}yy", "xx`yy", "xx\u{1FEF}yy",
+      "K\u{212A}K\u{212A}", "k\u{212A}", "k\u{212A}y", ";\u{37E}`\u{1FEF}y",
+      "a\u{212A}\u{301}b", "\u{212A}\u{301}", "\u{212A}\u{212A}\u{212A}y",
+      "x\u{37E}\u{37E}y", "\u{e9}\u{212A}", "s\u{17F}S", "i\u{130}\u{131}I",
+      "K\u{212A}", "\u{212A}", "\u{212A}\u{212A}y\u{212A}",
+      "k\u{37E}K\u{1FEF}k",
+    ]
+
+    func allMatches(of regex: Regex<AnyRegexOutput>) -> [[Substring]] {
+      subjects.map { subject in
+        subject.matches(of: regex).map { subject[$0.range] }
+      }
+    }
+
+    for pattern in patterns {
+      for level in [RegexSemanticLevel.graphemeCluster, .unicodeScalar] {
+        var regex = try Regex(pattern).matchingSemantics(level)
+        let optimized = allMatches(of: regex)
+        precondition(regex._forceAction(.addOptions(.disableOptimizations)))
+        let unoptimized = allMatches(of: regex)
+
+        for (subject, (opt, unopt)) in zip(subjects, zip(optimized, unoptimized))
+        where opt != unopt {
+          let scalars = subject.unicodeScalars
+            .map { "U+" + String($0.value, radix: 16, uppercase: true) }
+          Issue.record("""
+            /\(pattern)/ diverges at \(level) on \(scalars): \
+            optimized \(opt), unoptimized \(unopt)
+            """)
+        }
+      }
+    }
+  }
 }
