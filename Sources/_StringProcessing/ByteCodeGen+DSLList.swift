@@ -33,10 +33,11 @@ extension Compiler.ByteCodeGen {
     if optimizationsEnabled && !builder.canOnlyMatchAtStart,
        let byteSet = root.firstByteSet(MatchingOptions())
     {
-      builder.makeAsciiBitset(byteSet)
+      _ = builder.makeAsciiBitset(byteSet, indexLimit: .max)
     } else {
-      builder.makeAsciiBitset(
-        DSLTree.CustomCharacterClass.AsciiBitset(isInverted: false))
+      _ = builder.makeAsciiBitset(
+        DSLTree.CustomCharacterClass.AsciiBitset(isInverted: false),
+        indexLimit: .max)
     }
 
     var list = root.nodes[...]
