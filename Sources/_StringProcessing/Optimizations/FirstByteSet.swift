@@ -29,7 +29,9 @@ extension String {
       if let singleByte = set._singleASCIIByte,
           !isGraphemeSemantic || !singleByte._hasNonASCIICanonicalEquivalent
       {
-        _firstOffset(of: singleByte, in: buffer, isGraphemeSemantic: isGraphemeSemantic)
+        _firstOffset(
+          of: singleByte, in: buffer, low: low,
+          isGraphemeSemantic: isGraphemeSemantic)
       } else {
         _nextPossibleMatchStartOffset(of: set, in: buffer, isGraphemeSemantic: isGraphemeSemantic)
       }
@@ -86,12 +88,14 @@ extension String {
   private func _firstOffset(
     of needle: UInt8,
     in buffer: UnsafeBufferPointer<UInt8>,
+    low: Index,
     isGraphemeSemantic: Bool
   ) -> Int {
     guard let base = buffer.baseAddress else { return 0 }
     let count = buffer.count
-    // Every ASCII byte begins a new grapheme except the LF of a CR-LF, so
-    // that is the only needle needing a second look.
+    // An ASCII byte begins a new grapheme unless it is the LF of a CR-LF or it
+    // follows a Prepend scalar, which can only be the case when the preceding
+    // byte is non-ASCII.
     let checkCRLF = isGraphemeSemantic && needle == UInt8._lineFeed
     var i = 0
     
@@ -101,6 +105,11 @@ extension String {
       // Offset 0 is `low` itself, which the general scan never rejects
       // either, so leave it alone.
       if checkCRLF, i > 0, base[i - 1] == UInt8._carriageReturn {
+        i += 1
+        continue
+      }
+      if isGraphemeSemantic, i > 0, base[i - 1] >= 0x80,
+         !isOnGraphemeClusterBoundary(utf8.index(low, offsetBy: i)) {
         i += 1
         continue
       }

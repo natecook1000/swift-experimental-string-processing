@@ -361,4 +361,26 @@ import Testing
       }
     }
   }
+
+  /// An ASCII byte that follows a Prepend scalar is part of the same character,
+  /// so a match can't start there under grapheme semantics.
+  @available(macOS 26, *)
+  @Test(arguments: [
+    "\u{600}", "\u{601}", "\u{6DD}", "\u{70F}", "\u{8E2}", "\u{110BD}", "\u{110CD}",
+  ])
+  func prefilterNeverStartsInsideCharacter(prepend: String) throws {
+    for pattern in ["a", "abc", "a+", "(ab)+", "(?:)a"] {
+      let regex = try Regex(pattern)
+      let scalarRegex = regex.matchingSemantics(.unicodeScalar)
+
+      let fused = "\(prepend)abc"
+      #expect(try regex.firstMatch(in: fused) == nil, "/\(pattern)/ in \(fused.debugDescription)")
+      #expect(try scalarRegex.firstMatch(in: fused) != nil, "/\(pattern)/ in \(fused.debugDescription) (scalars)")
+
+      // Only the second `abc` begins a character.
+      let later = "\(prepend)abc abc"
+      let match = try #require(try regex.firstMatch(in: later), "/\(pattern)/ in \(later.debugDescription)")
+      #expect(match.range.lowerBound == later.index(later.startIndex, offsetBy: 4))
+    }
+  }
 }
